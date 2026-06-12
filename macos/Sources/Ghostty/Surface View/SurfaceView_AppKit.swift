@@ -2020,9 +2020,14 @@ extension Ghostty.SurfaceView: NSTextInputClient {
         return window.convertToScreen(winRect)
     }
 
+    // Responder-chain single-arg insertText, used by some voice-input paths.
+    override func insertText(_ insertString: Any) {
+        insertText(insertString, replacementRange: NSRange(location: NSNotFound, length: 0))
+    }
+
     func insertText(_ string: Any, replacementRange: NSRange) {
-        // We must have an associated event
-        guard NSApp.currentEvent != nil else { return }
+        // Don't require a key event: Voice Control dictation commits with no
+        // NSEvent. keyTextAccumulator only exists during keyDown, so IME is safe.
         guard let surfaceModel else { return }
 
         // We want the string view of the any value
@@ -2293,6 +2298,17 @@ extension Ghostty.SurfaceView {
         return cachedScreenContents.get()
     }
 
+    // Voice Control only dictates into an element whose text attributes report as
+    // settable (it checks AXUIElementIsAttributeSettable first). These setters
+    // advertise editability; the shell owns the real value/caret, so they no-op.
+    override func setAccessibilityValue(_ value: Any?) {}
+
+    override func setAccessibilitySelectedTextRange(_ accessibilitySelectedTextRange: NSRange) {}
+
+    override func accessibilityInsertionPointLineNumber() -> Int {
+        return 0
+    }
+
     /// Returns the range of text that is currently selected in the terminal.
     /// This allows VoiceOver and other assistive technologies to understand
     /// what text the user has selected.
@@ -2312,6 +2328,22 @@ extension Ghostty.SurfaceView {
 
         let str = String(cString: text.text)
         return str.isEmpty ? nil : str
+    }
+
+    // Voice Control inserts dictation by setting the selected text. Route it into
+    // the normal commit path; the AX API may call off the main thread.
+    override func setAccessibilitySelectedText(_ accessibilitySelectedText: String?) {
+        guard let text = accessibilitySelectedText, !text.isEmpty else { return }
+
+        let inject = { [weak self] in
+            guard let self else { return }
+            self.insertText(text, replacementRange: NSRange(location: NSNotFound, length: 0))
+        }
+        if Thread.isMainThread {
+            inject()
+        } else {
+            DispatchQueue.main.async(execute: inject)
+        }
     }
 
     /// Returns the number of characters in the terminal content.
